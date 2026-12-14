@@ -11,6 +11,8 @@ METHODS = ("TWAP", "VWAP", "POV")
 PARTICIPATION_LIMITS = (0.05, 0.10, 0.20)
 ORDER_FRACTIONS = (0.01, 0.03, 0.05)
 COST_SCENARIOS = {"low": (1.0, 5.0), "base": (2.0, 10.0), "high": (4.0, 20.0)}
+REGULAR_MINUTES = 390
+LEGACY_MIN_BARS = 300
 SOURCE = "https://frd001.s3-us-east-2.amazonaws.com/{TICKER}_1min_sample_firstratedata.zip"
 
 
@@ -18,11 +20,13 @@ SOURCE = "https://frd001.s3-us-east-2.amazonaws.com/{TICKER}_1min_sample_firstra
 class Assumptions:
     half_spread_bps: float = 2.0
     impact_bps_at_full_participation: float = 10.0
-    min_bars_per_day: int = 300
+    min_bars_per_day: int = REGULAR_MINUTES
 
 
-def load_sessions(path: Path, min_bars_per_day: int = 300) -> list[pd.DataFrame]:
-    """Return regular-hours sessions, rejecting malformed and sparse days."""
+def load_sessions(path: Path, min_bars_per_day: int = REGULAR_MINUTES) -> list[pd.DataFrame]:
+    """Load complete regular sessions by default; opt into the legacy sparse sample."""
+    if not 1 <= min_bars_per_day <= REGULAR_MINUTES:
+        raise ValueError(f"min_bars_per_day must be between 1 and {REGULAR_MINUTES}")
     df = pd.read_csv(path, usecols=["timestamp", "open", "high", "low", "close", "volume"])
     # FirstRate timestamps are New York local time, including daylight-saving changes.
     df["datetime"] = pd.to_datetime(df["timestamp"], errors="raise").dt.tz_localize(
@@ -44,7 +48,7 @@ def load_sessions(path: Path, min_bars_per_day: int = 300) -> list[pd.DataFrame]
         if len(day) >= min_bars_per_day and day["minute"].is_unique:
             sessions.append(day.reset_index(drop=True))
     if len(sessions) < 6:
-        raise ValueError(f"Need at least six clean sessions; found {len(sessions)} in {path}")
+        raise ValueError(f"Need at least six clean sessions; found {len(sessions)} at ≥{min_bars_per_day} bars in {path}")
     return sessions
 
 
@@ -54,10 +58,14 @@ def split_sessions(sessions: list[pd.DataFrame]) -> tuple[list[pd.DataFrame], li
 
 
 def volume_profile(training: list[pd.DataFrame]) -> np.ndarray:
-    """Mean minute share of daily volume, estimated only on earlier sessions."""
+    """Mean minute share, fit on training sessions only.
+
+    Legacy sensitivity deliberately retains zero filling to replicate the prior method.
+    The complete-session baseline never imputes a missing minute.
+    """
     curves = []
     for day in training:
-        profile = np.zeros(390, dtype=float)
+        profile = np.zeros(REGULAR_MINUTES, dtype=float)
         vol = day["volume"].to_numpy(dtype=float)
         profile[day["minute"].to_numpy(dtype=int)] = vol / vol.sum()
         curves.append(profile)
@@ -83,7 +91,7 @@ def simulate(day: pd.DataFrame, method: str, order_shares: float,
     spent = 0.0
     for i, (v, price, m) in enumerate(zip(vol, close, minute)):
         if method == "TWAP":
-            target = order_shares * (m + 1) / 390
+            target = order_shares * (m + 1) / REGULAR_MINUTES
         elif method == "VWAP":
             target = order_shares * cumulative_profile[m]
         else:
@@ -128,6 +136,9 @@ def run_one_ticker(path: Path, ticker: str, assumptions: Assumptions = Assumptio
                         records.append(result)
     metadata = {"ticker": ticker, "train_sessions": len(training),
                 "evaluation_sessions": len(evaluation),
+                "min_bars_per_day": assumptions.min_bars_per_day,
+                "train_incomplete_sessions": sum(len(d) < REGULAR_MINUTES for d in training),
+                "evaluation_incomplete_sessions": sum(len(d) < REGULAR_MINUTES for d in evaluation),
                 "train_start": str(training[0]["date"].iloc[0]),
                 "train_end": str(training[-1]["date"].iloc[0]),
                 "evaluation_start": str(evaluation[0]["date"].iloc[0]),
