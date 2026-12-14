@@ -1,7 +1,9 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 import numpy as np
 import pandas as pd
-from execution_sim.core import Assumptions, simulate, volume_profile
+from execution_sim.core import Assumptions, load_sessions, simulate, volume_profile
 
 
 def day(date, volume=100):
@@ -34,10 +36,6 @@ class SimulatorTests(unittest.TestCase):
         self.assertAlmostEqual(self.profile.sum(), 1)
         self.assertEqual(len(self.profile), 390)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class CostSensitivityTests(unittest.TestCase):
     def test_higher_cost_assumptions_increase_shortfall(self):
         example = day("2026-03-24")
@@ -45,3 +43,31 @@ class CostSensitivityTests(unittest.TestCase):
         low = simulate(example, "VWAP", 1000, .10, curve, Assumptions(1, 5))
         high = simulate(example, "VWAP", 1000, .10, curve, Assumptions(4, 20))
         self.assertGreater(high["implementation_shortfall_bps"], low["implementation_shortfall_bps"])
+
+
+class SessionCoverageTests(unittest.TestCase):
+    def test_default_excludes_partial_sessions_but_legacy_retains_them(self):
+        dates = pd.bdate_range("2024-01-02", periods=7)
+        times = []
+        for date in dates:
+            bars = pd.date_range(date + pd.Timedelta(hours=9, minutes=30), periods=390, freq="min")
+            times.extend(bars.delete(140) if date == dates[-1] else bars)
+        raw = pd.DataFrame({"timestamp": times, "open": 100, "high": 101,
+                            "low": 99, "close": 100, "volume": 10})
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "minute.csv"
+            raw.to_csv(path, index=False)
+            complete = load_sessions(path)
+            legacy = load_sessions(path, 300)
+        self.assertEqual([len(d) for d in complete], [390] * 6)
+        self.assertEqual([len(d) for d in legacy], [390] * 6 + [389])
+        self.assertAlmostEqual(volume_profile(complete)[140], 1 / 390)
+        self.assertLess(volume_profile(legacy)[140], 1 / 390)
+
+    def test_invalid_minimum_is_rejected_before_reading(self):
+        with self.assertRaisesRegex(ValueError, "between 1 and 390"):
+            load_sessions(Path("unused.csv"), 391)
+
+
+if __name__ == "__main__":
+    unittest.main()

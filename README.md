@@ -8,15 +8,15 @@ A reproducible research project comparing three ways to execute a **buy** order:
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .
-PYTHONPATH=src python run_analysis.py
+PYTHONPATH=src python run_analysis.py --compare-coverage
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-The script downloads publicly available one-minute OHLCV samples to `data/raw/` on the first run. It saves individual evaluations, grouped results and date ranges under `results/`. Raw samples are excluded from this repository.
+The script downloads publicly available one-minute OHLCV samples to `data/raw/` on the first run. It saves complete-session evaluations, grouped results and date ranges under `results/`. `--compare-coverage` also writes the former 300-bar run under `results/legacy_300/` and a side-by-side `results/coverage_comparison.csv`. Use `--data-dir` or `--output-dir` to run against a different local sample or avoid overwriting existing outputs. Raw samples are excluded from this repository.
 
 ## Design
 
-- Parse New York local timestamps and keep regular trading hours (09:30–15:59). Drop duplicate timestamps, invalid prices/volumes and days with fewer than 300 observed minutes.
+- Parse New York local timestamps and keep regular trading hours (09:30–15:59). Drop duplicate timestamps and invalid prices/volumes. The baseline requires all 390 regular-session minutes, so half-days and sessions with missing valid bars are excluded; missing volume is not interpreted as zero. The legacy comparison intentionally reproduces the old 300-bar threshold and its zero-filled training profile. Its realized benchmarks can likewise reflect only the observed minutes.
 - Use the latest 50 clean sessions per ticker, split chronologically: first 60% for training, last 40% for evaluation. The VWAP curve and reference daily volume come **only** from training sessions.
 - TWAP seeks a uniform cumulative fill; VWAP uses the earlier sessions' mean minute-volume curve; POV targets the specified fraction of volume observed during each bar. Every method has the same participation cap.
 - Model a buy fill at the minute close plus a half-spread and square-root market impact. Low/base/high assumptions use 1/2/4 bps half-spread and 5/10/20 bps impact at full participation. These are illustrative assumptions, not measured transaction costs. The OHLCV file has no bid/ask quotes or order book.
@@ -38,4 +38,9 @@ On the 2023 sample, the latest 50 clean sessions per ticker yielded 30 training 
 | Historical-curve VWAP | 0.99 | -0.44 | 5.04 |
 | POV | 0.99 | 7.92 | 14.07 |
 
-These are descriptive results from a fixed-cost model on this particular sample. A negative shortfall can occur when prices fall after the arrival benchmark; it does not prove a strategy predicts prices. The [full grouped output](results/summary.csv) shows ticker, order-size, cap and cost-scenario detail. `sample_metadata.json` records the exact training/evaluation date ranges.
+These are descriptive results from a fixed-cost model on this particular sample. A negative shortfall can occur when prices fall after the arrival benchmark; it does not prove a strategy predicts prices. The [full grouped output](results/summary.csv) shows ticker, order-size, cap and cost-scenario detail. [`sample_metadata.json`](results/sample_metadata.json) records the training/evaluation date ranges, incomplete-session counts and input hashes.
+
+
+## Session coverage comparison
+
+On the five 2023 source files, both filters selected the same 50 sessions per ticker; every selected training and evaluation session already contained all 390 minutes. The trial CSVs were identical. At base costs, the mean cost ranking remained **TWAP, historical-curve VWAP, POV** (lowest to highest), for both arrival shortfall and VWAP slippage. See the [comparison CSV](results/coverage_comparison.csv). This is a sample-specific result; with incomplete input, changing the threshold may also change the session dates, training curve and order sizes.
